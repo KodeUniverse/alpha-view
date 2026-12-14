@@ -10,7 +10,7 @@ from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import AssetClass, AssetStatus
 from alpaca.trading.requests import GetAssetsRequest
 
-from app.schemas.stock import Frequency, OHLCVData, MarketClock, Ticker
+from app.schemas.stock import Frequency, MarketClock, OHLCVData, Ticker
 
 from .auth import get_credentials
 
