@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+from itertools import batched
 
 from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.historical.stock import StockHistoricalDataClient
@@ -21,6 +22,7 @@ FREQ_MAP: dict[Frequency, TimeFrame] = {
     "monthly": TimeFrame(1, TimeFrameUnit.Month),
 }
 
+_BAR_REQ_LIMIT = 1000
 
 def _trading_client() -> TradingClient:
     api_key, api_secret = get_credentials()
@@ -54,12 +56,13 @@ async def get_symbol_list() -> list[Ticker]:
         for asset in assets
     ]
 
-
-async def get_bars(
+async def _req_bars(
     tickers: list[Ticker],
     freq: Frequency,
     start: datetime,
     end: datetime,
+    adjustment: Adjustment = Adjustment.ALL
+
 ) -> dict[str, list[OHLCVData]]:
     client = _data_client()
     request = StockBarsRequest(
@@ -67,7 +70,7 @@ async def get_bars(
         timeframe=FREQ_MAP[freq],
         start=start,
         end=end,
-        adjustment=Adjustment.SPLIT,
+        adjustment=adjustment,
         feed=DataFeed.IEX,
     )
     bar_set = await asyncio.to_thread(client.get_stock_bars, request)
@@ -90,6 +93,24 @@ async def get_bars(
             for bar in bars
         ]
     return symbol_bars
+
+async def get_bars(
+    tickers: list[Ticker],
+    freq: Frequency,
+    start: datetime,
+    end: datetime,
+    adjustment: Adjustment = Adjustment.ALL 
+) -> dict[str, list[OHLCVData]]:
+    
+    bars: dict[str, list[OHLCVData]] = {}
+    if len(tickers) > _BAR_REQ_LIMIT:
+        
+        for batch in batched(tickers, _BAR_REQ_LIMIT):
+            bars |= await _req_bars(list(batch), freq, start, end, adjustment)
+    else:
+        bars = await _req_bars(tickers, freq, start, end, adjustment)
+
+    return bars
 
 
 async def get_bars_for_ticker(

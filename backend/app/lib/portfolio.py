@@ -26,6 +26,7 @@ from pypfopt.black_litterman import BlackLittermanModel
 
 from app.providers.alpaca.fetches import get_bars
 from app.providers.finnhub import get_basic_financials
+from app.routers.symbols import get_symbol_list
 from app.schemas.stock import OHLCVData, Ticker
 
 logger = logging.getLogger(__name__)
@@ -103,8 +104,7 @@ def black_litterman_portfolio(
     market_prices: pd.Series,
     market_caps: pd.Series,
     views: list[View],
-    tau: float = 0.05,if missing:
-    raise ValueError(f"No market cap for {missing}")
+    tau: float = 0.05,
     risk_free_rate: float = 0.0,
 ) -> BlackLittermanResult:
     assets = list(prices.columns)
@@ -115,7 +115,7 @@ def black_litterman_portfolio(
         raise ValueError(f"Views reference tickers outside the universe: {sorted(unknown)}")
 
     caps = market_caps.loc[assets]
-    cov = risk_models.CovarianceShrinkage(prices, frequency=TRADING_DAYS).ledoit_wolf()
+    cov = risk_models.sample_cov(prices)
     risk_aversion = float(
         black_litterman.market_implied_risk_aversion(
             market_prices, frequency=TRADING_DAYS, risk_free_rate=risk_free_rate
@@ -228,8 +228,11 @@ RISK_FREE_RATE = 0.0
 
 async def main() -> None:
     end = datetime.combine(date.today(), datetime.min.time())
+
+    symbols = await get_symbol_list()
+
     result = await run(
-        [Ticker(symbol=s) for s in TICKERS],
+        symbols,
         START,
         end,
         VIEWS,
