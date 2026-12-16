@@ -25,7 +25,7 @@ from pypfopt import EfficientFrontier, black_litterman, risk_models
 from pypfopt.black_litterman import BlackLittermanModel
 
 from app.providers.alpaca.fetches import get_bars
-from app.providers.finnhub import get_basic_financials
+from app.providers.finnhub import get_financials
 from app.routers.symbols import get_symbol_list
 from app.schemas.stock import OHLCVData, Ticker
 
@@ -58,6 +58,8 @@ class BlackLittermanResult:
     expected_return: float
     volatility: float
     sharpe: float
+    excluded_price: list[str]
+    excluded_mkt_cap: list[str]
 
 
 def closes_frame(bars: dict[str, list[OHLCVData]]) -> pd.DataFrame:
@@ -88,15 +90,12 @@ def require_complete_closes(closes: pd.DataFrame) -> None:
     )
 
 
-async def fetch_market_caps(tickers: list[Ticker]) -> pd.Series:
-    financials = await asyncio.gather(*(get_basic_financials(t) for t in tickers))
-    caps: dict[str, float | None] = {
-        t.symbol: f.marketCap if f else None for t, f in zip(tickers, financials)
-    }
-    bad = [symbol for symbol, cap in caps.items() if cap is None or cap <= 0]
-    if bad:
-        raise ValueError(f"Finnhub returned no positive market cap for: {', '.join(bad)}")
-    return pd.Series(caps, dtype=float)
+async def fetch_market_caps(tickers: list[Ticker]) -> tuple[pd.Series, list[str]]:
+    financials = await get_financials(tickers) 
+    caps: dict[str, float | None] = {ticker.symbol: metrics.marketCap for ticker, metrics in financials.items()}
+    excluded = [symbol for symbol, cap in caps.items() if cap is None or cap <= 0]
+    valid = {symbol: caps[symbol] for symbol in caps if symbol not in excluded}
+    return pd.Series(valid, dtype=float), excluded
 
 
 def black_litterman_portfolio(
@@ -104,10 +103,14 @@ def black_litterman_portfolio(
     market_prices: pd.Series,
     market_caps: pd.Series,
     views: list[View],
+    excluded_price: list[str] | None = None,
+    excluded_mkt_cap: list[str] | None = None,
     tau: float = 0.05,
     risk_free_rate: float = 0.0,
 ) -> BlackLittermanResult:
     assets = list(prices.columns)
+    if not assets:
+        raise ValueError("No tickers remain after exclusion; cannot run Black-Litterman.")
     if not set(assets) <= set(market_caps.index):
         raise ValueError("market_caps is missing tickers present in prices")
     unknown = {s for view in views for s in view.weights} - set(assets)
@@ -162,6 +165,8 @@ def black_litterman_portfolio(
         expected_return=expected_return,
         volatility=volatility,
         sharpe=sharpe,
+        excluded_price=list(excluded_price or []),
+        excluded_mkt_cap=list(excluded_mkt_cap or []),
     )
 
 
@@ -174,20 +179,31 @@ async def run(
     risk_free_rate: float = 0.0,
 ) -> BlackLittermanResult:
     symbols = [t.symbol for t in tickers]
-    bars, market_caps = await asyncio.gather(
+    bars, (market_caps, excluded_mkt_cap) = await asyncio.gather(
         get_bars([*tickers, Ticker(symbol=MARKET_PROXY)], "daily", start, end),
         fetch_market_caps(tickers),
     )
     closes = closes_frame(bars)
-    missing = [s for s in [*symbols, MARKET_PROXY] if s not in closes.columns]
-    if missing:
-        raise ValueError(f"No daily bars returned for: {', '.join(missing)}")
-    require_complete_closes(closes)
+    if MARKET_PROXY not in closes.columns:
+        raise ValueError(f"No daily bars returned for market proxy {MARKET_PROXY}.")
+
+    # Tickers with no price bars are excluded rather than failing the run.
+    excluded_price = [s for s in symbols if s not in closes.columns]
+    # Tickers we never got a cap for (the throttle slice) or got a non-positive
+    # cap for cannot contribute to the market-implied prior, so exclude them too.
+    excluded_mkt_cap = sorted(
+        set(excluded_mkt_cap) | {s for s in symbols if s not in market_caps.index}
+    )
+
+    keep = [s for s in symbols if s not in excluded_price and s not in excluded_mkt_cap]
+    require_complete_closes(closes[[*keep, MARKET_PROXY]])
     return black_litterman_portfolio(
-        closes[symbols],
+        closes[keep],
         closes[MARKET_PROXY],
         market_caps,
         views,
+        excluded_price=excluded_price,
+        excluded_mkt_cap=excluded_mkt_cap,
         tau=tau,
         risk_free_rate=risk_free_rate,
     )
@@ -203,14 +219,15 @@ def report(result: BlackLittermanResult) -> None:
         }
     )
     print(table.to_string(formatters={c: "{:.2%}".format for c in table.columns}))
+    if result.excluded_price:
+        print(f"excluded (no daily bars): {', '.join(result.excluded_price)}")
+    if result.excluded_mkt_cap:
+        print(f"excluded (no positive market cap): {', '.join(result.excluded_mkt_cap)}")
     print(f"risk aversion (delta): {result.risk_aversion:.3f}")
     print(
         f"BL max-Sharpe (model-implied): E[r] {result.expected_return:.2%}, "
         f"vol {result.volatility:.2%}, Sharpe {result.sharpe:.2f}"
     )
-
-
-TICKERS = ["AAPL", "HD", "BBIO", "REGN", "NVDA", "SNDK", "AMZN", "WMT", "JPM"]
 
 # Placeholder confidences. They are subjective inputs and should be set deliberately.
 VIEWS = [
@@ -243,4 +260,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     asyncio.run(main())

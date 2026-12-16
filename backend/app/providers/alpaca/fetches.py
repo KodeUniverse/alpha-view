@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime
 from itertools import batched
 
@@ -14,6 +15,8 @@ from alpaca.trading.requests import GetAssetsRequest
 from app.schemas.stock import Frequency, MarketClock, OHLCVData, Ticker
 
 from .auth import get_credentials
+
+logger = logging.getLogger(__name__)
 
 FREQ_MAP: dict[Frequency, TimeFrame] = {
     "intraday": TimeFrame(1, TimeFrameUnit.Minute),
@@ -99,15 +102,20 @@ async def get_bars(
     freq: Frequency,
     start: datetime,
     end: datetime,
-    adjustment: Adjustment = Adjustment.ALL 
+    adjustment: Adjustment = Adjustment.ALL
 ) -> dict[str, list[OHLCVData]]:
-    
     bars: dict[str, list[OHLCVData]] = {}
     if len(tickers) > _BAR_REQ_LIMIT:
-        
-        for batch in batched(tickers, _BAR_REQ_LIMIT):
-            bars |= await _req_bars(list(batch), freq, start, end, adjustment)
+        n_batches = (len(tickers) + _BAR_REQ_LIMIT - 1) // _BAR_REQ_LIMIT
+        logger.info(
+            "Fetching %s bars for %s tickers in %s batches", freq, len(tickers), n_batches
+        )
+        for i, batch in enumerate(batched(tickers, _BAR_REQ_LIMIT), start=1):
+            batch_tickers = list(batch)
+            logger.info("Batch %s/%s: %s tickers", i, n_batches, len(batch_tickers))
+            bars |= await _req_bars(batch_tickers, freq, start, end, adjustment)
     else:
+        logger.info("Fetching %s bars for %s tickers", freq, len(tickers))
         bars = await _req_bars(tickers, freq, start, end, adjustment)
 
     return bars

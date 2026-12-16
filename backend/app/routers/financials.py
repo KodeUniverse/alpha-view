@@ -9,13 +9,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 @router.get("/financials/{ticker}")
-async def get_financials(ticker: str) -> StockBasicFinancials | None:
-    ticker = ticker.strip() 
+async def get_financials(ticker: str) -> StockBasicFinancials:
+    ticker = ticker.strip()
     if not ticker:
         raise HTTPException(400, "No ticker provided.")
-    
+
     try:
-        return await finnhub.get_basic_financials(Ticker(symbol=ticker))
+        ticker_obj = Ticker(symbol=ticker)
+        result = await finnhub.get_financials_for_ticker(ticker_obj)
+        return result[ticker_obj]
     except Exception as e:
         logger.exception("Failed to fetch financials from Finnhub.")
         raise HTTPException(502, f"Failed fetching financials from Finnhub for {ticker}.") from e

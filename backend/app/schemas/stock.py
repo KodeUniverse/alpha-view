@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 type Frequency = Literal["intraday", "daily", "weekly", "monthly"]
 
@@ -36,6 +36,7 @@ class VolumeData(BaseModel):
 
 
 class Ticker(BaseModel):
+    model_config = ConfigDict(frozen=True)
     symbol: str
     name: str | None = None
     exchange: str | None = None

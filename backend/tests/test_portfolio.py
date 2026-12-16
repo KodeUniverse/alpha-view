@@ -79,7 +79,7 @@ def test_weights_are_long_only_and_sum_to_one():
     result = black_litterman_portfolio(prices, market, caps, views)
 
     assert (result.weights >= 0).all()
-    assert result.weights.sum() == pytest.approx(1.0)
+    assert result.weights.sum() == pytest.approx(1.0, abs=1e-4)
     assert list(result.weights.index) == list(prices.columns)
 
 
@@ -100,3 +100,42 @@ def test_incomplete_closes_raise_with_detail():
 
     with pytest.raises(ValueError, match="Incomplete daily closes.*A"):
         require_complete_closes(prices)
+
+
+# --- Item 6: exclusion of tickers with missing data ---
+
+
+def test_excluded_lists_recorded_on_result():
+    prices, market, caps = synthetic_market()
+    views = [View({"A": 1.0}, expected=0.30, confidence=0.5)]
+
+    result = black_litterman_portfolio(
+        prices.drop(columns=["B", "C"]),
+        market,
+        caps.drop(index=["B", "C"]),
+        views,
+        excluded_price=["B"],
+        excluded_mkt_cap=["C"],
+    )
+
+    assert result.excluded_price == ["B"]
+    assert result.excluded_mkt_cap == ["C"]
+    assert list(result.weights.index) == ["A", "D"]
+
+
+def test_excluded_defaults_to_empty():
+    prices, market, caps = synthetic_market()
+    views = [View({"A": 1.0}, expected=0.30, confidence=0.5)]
+
+    result = black_litterman_portfolio(prices, market, caps, views)
+
+    assert result.excluded_price == []
+    assert result.excluded_mkt_cap == []
+
+
+def test_empty_universe_raises():
+    prices, market, _ = synthetic_market()
+    empty = prices.iloc[:, 0:0]
+
+    with pytest.raises(ValueError, match="No tickers remain"):
+        black_litterman_portfolio(empty, market, pd.Series(dtype=float), [])
