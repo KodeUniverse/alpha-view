@@ -92,7 +92,7 @@ def require_complete_closes(closes: pd.DataFrame) -> None:
 
 async def fetch_market_caps(tickers: list[Ticker]) -> tuple[pd.Series, list[str]]:
     financials = await get_financials(tickers) 
-    caps: dict[str, float | None] = {ticker.symbol: metrics.marketCap for ticker, metrics in financials.items()}
+    caps: dict[str, float | None] = {symbol: metrics.marketCap for symbol, metrics in financials.items()}
     excluded = [symbol for symbol, cap in caps.items() if cap is None or cap <= 0]
     valid = {symbol: caps[symbol] for symbol in caps if symbol not in excluded}
     return pd.Series(valid, dtype=float), excluded

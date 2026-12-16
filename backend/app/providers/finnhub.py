@@ -74,55 +74,48 @@ async def get_market_news(category: NewsCategory) -> list[NewsArticle]:
     ]
 
 
-async def get_financials(tickers: list[Ticker]) -> dict[Ticker, StockBasicFinancials]:
-    
-    financials: dict[Ticker, StockBasicFinancials] = {} 
+async def get_financials(tickers: list[Ticker]) -> dict[str, StockBasicFinancials]:
+    financials: dict[str, StockBasicFinancials] = {}
     max_tries = 10
 
-    async def fetch_with_backoff(ticker: Ticker, tries: int, delay: float) -> dict[Ticker, StockBasicFinancials] | None:
+    async def fetch_with_backoff(ticker: Ticker, tries: int, delay: float) -> StockBasicFinancials:
         await asyncio.sleep(delay)
-        if tries > max_tries:
-            raise RuntimeError("Could not fetch fundamentals data") 
+        if tries >= max_tries:
+            raise RuntimeError("Could not fetch fundamentals data")
         try:
-            result = await get_financials_for_ticker(ticker)
-            return result
+            return await get_financials_for_ticker(ticker)
         except finnhub.FinnhubAPIException as e:
-            if e.status_code == 429: # pyright: ignore[reportUnknownMemberType]
-                jittered_delay = 0.5 * 2**tries + uniform(0, 0.25*2**10)
+            if e.status_code == 429:  # pyright: ignore[reportUnknownMemberType]
+                jittered_delay = 0.5 * 2**tries + uniform(0, 0.25 * 2**tries)
                 logger.info(f"Rate limit hit on try {tries}, retrying with {jittered_delay:.2f}s delay")
                 return await fetch_with_backoff(ticker, tries + 1, jittered_delay)
             else:
                 raise
 
     if len(tickers) > _BASIC_FINANCIALS_TICKER_LIMIT:
-
         n_batches = (len(tickers) + _BASIC_FINANCIALS_TICKER_LIMIT - 1) // _BASIC_FINANCIALS_TICKER_LIMIT
         logger.info(f"Starting batched financials retrieval with {n_batches} batches...")
         batches = batched(tickers, _BASIC_FINANCIALS_TICKER_LIMIT)
         for batch_no, batch in enumerate(batches, start=1):
             batch_results = await asyncio.gather(*[fetch_with_backoff(ticker, 0, 0.0) for ticker in batch])
             logger.info(f"Batch {batch_no} complete.")
-            for result in batch_results:
-                if result is not None:
-                    financials |= result
+            for ticker, result in zip(batch, batch_results):
+                financials[ticker.symbol] = result
     else:
         results = await asyncio.gather(*[fetch_with_backoff(ticker, 0, 0.0) for ticker in tickers])
-        for result in results:
-            if result is not None:
-                financials |= result
+        for ticker, result in zip(tickers, results):
+            financials[ticker.symbol] = result
     return financials
 
-async def get_financials_for_ticker(ticker: Ticker) -> dict[Ticker, StockBasicFinancials]:
+
+async def get_financials_for_ticker(ticker: Ticker) -> StockBasicFinancials:
     client = _client()
 
-    ticker_financials: dict[Ticker, StockBasicFinancials] = {}
     data = await asyncio.to_thread(
         client.company_basic_financials, ticker.symbol, "all"
     )
     metric = data.get("metric")
     if not metric:
-        ticker_financials[ticker] = StockBasicFinancials() 
-    else:
-        ticker_financials[ticker] = _transform_metrics(metric)
-    return ticker_financials
+        return StockBasicFinancials()
+    return _transform_metrics(metric)
 
