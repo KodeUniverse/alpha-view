@@ -1,15 +1,16 @@
 """Black-Litterman portfolio model.
 
-Pipeline: daily closes -> Ledoit-Wolf covariance -> CAPM prior (SPY as the market)
--> Idzorek posterior given subjective views -> long-only max-Sharpe weights on the
-posterior.
+Pipeline: daily closes -> Ledoit-Wolf covariance -> market-cap-weighted prior
+(reverse optimisation of the S&P 500 weights) -> Idzorek posterior given subjective
+views -> long-only max-Sharpe weights on the posterior.
 
 Assumptions, all annualised with 252 trading days:
-- The market is SPY. The prior is the CAPM-implied excess return
-  ``pi_i = delta * cov(r_i, r_SPY)``, which needs only price data and no per-ticker
-  fundamentals. This is the market prior under the single-index assumption, valid
-  for a US-equity universe.
-- Risk aversion (``delta``) is implied from SPY, with the risk-free rate passed in.
+- The universe is the S&P 500 (the SPY constituents). The prior is the
+  market-implied equilibrium return ``Pi = delta * Sigma * w_mkt``, where ``w_mkt``
+  are the SPY constituent weights, so that with no views the optimiser recovers the
+  cap-weighted portfolio.
+- Risk aversion (``delta``) is implied from the cap-weighted portfolio's returns,
+  with the risk-free rate passed in.
 - Closes are split-adjusted only. The Alpaca provider does not apply dividend
   adjustment, so returns for dividend payers are price returns, not total returns.
 - Views are expected annual simple returns. Confidence is in (0, 1].
@@ -23,7 +24,7 @@ from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
-from pypfopt import EfficientFrontier, black_litterman, risk_models
+from pypfopt import EfficientFrontier, risk_models
 from pypfopt.black_litterman import BlackLittermanModel
 
 from app.providers.alpaca.fetches import get_bars
@@ -32,7 +33,6 @@ from app.schemas.stock import OHLCVData, Ticker
 logger = logging.getLogger(__name__)
 
 TRADING_DAYS = 252
-MARKET_PROXY = "SPY"
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class View:
 
     # Investor's certainty in [0, 1]. Scales the view's uncertainty Omega relative
     # to the prior variance of that same combination (Idzorek): 0 = ignore the
-    # view, 0.5 = the view's uncertainty is equal to the prior's uncertainty, 
+    # view, 0.5 = the view's uncertainty is equal to the prior's uncertainty,
     # 1 = treat it as certain.
     confidence: float
 
@@ -91,24 +91,14 @@ def closes_frame(bars: dict[str, list[OHLCVData]]) -> pd.DataFrame:
     return pd.DataFrame(columns).sort_index()
 
 
-def require_complete_closes(closes: pd.DataFrame) -> None:
-    gaps = closes.isna().sum()
-    gaps = gaps[gaps > 0]
-    if gaps.empty:
-        return
-    details = ", ".join(
-        f"{symbol} ({count} sessions missing, first bar {closes[symbol].first_valid_index():%Y-%m-%d})"
-        for symbol, count in gaps.items()
-    )
-    raise ValueError(
-        f"Incomplete daily closes over the window: {details}. "
-        "Shorten the window or drop the ticker. Gaps are not filled."
-    )
+def incomplete_symbols(closes: pd.DataFrame) -> list[str]:
+    """Symbols with a missing bar somewhere in the (union-indexed) window."""
+    return [s for s in closes.columns if closes[s].isna().any()]
 
 
 def black_litterman_portfolio(
     prices: pd.DataFrame,
-    market_prices: pd.Series,
+    market_weights: pd.Series,
     views: list[View],
     excluded_price: list[str] | None = None,
     tau: float = 0.05,
@@ -121,20 +111,25 @@ def black_litterman_portfolio(
     if unknown:
         raise ValueError(f"Views reference tickers outside the universe: {sorted(unknown)}")
 
-    joint = pd.concat([prices, market_prices.rename(MARKET_PROXY)], axis=1)
-    cov_all = risk_models.CovarianceShrinkage(joint, frequency=TRADING_DAYS).ledoit_wolf()
-    cov = cov_all.loc[assets, assets]
+    mkt_weights = market_weights.reindex(assets).fillna(0.0)
+    mkt_weights = mkt_weights / mkt_weights.sum()
 
+    cov = risk_models.CovarianceShrinkage(prices, frequency=TRADING_DAYS).ledoit_wolf()
+
+    # Market-implied risk aversion from the cap-weighted portfolio's own returns.
+    market_returns = prices.pct_change().dropna() @ mkt_weights
     risk_aversion = float(
-        black_litterman.market_implied_risk_aversion(
-            market_prices, frequency=TRADING_DAYS, risk_free_rate=risk_free_rate
-        )
+        (market_returns.mean() * TRADING_DAYS - risk_free_rate)
+        / (market_returns.var() * TRADING_DAYS)
     )
-    # CAPM prior with SPY as the market: pi_i = delta * cov(r_i, r_SPY).
-    cross_cov = cov_all.loc[assets, MARKET_PROXY]
-    market_var = cov_all.loc[MARKET_PROXY, MARKET_PROXY]
-    beta = pd.Series(cross_cov.to_numpy() / market_var, index=assets)
-    prior = pd.Series(risk_aversion * cross_cov.to_numpy(), index=assets)
+
+    # Market-cap-weighted prior: Pi = delta * Sigma * w_mkt (reverse optimisation).
+    cross_cov = cov.dot(mkt_weights)
+    prior = pd.Series(risk_aversion * cross_cov.to_numpy(), index=assets, name="prior")
+
+    # Beta against the cap-weighted market portfolio.
+    market_var = float(mkt_weights @ cov @ mkt_weights)
+    beta = pd.Series((cross_cov / market_var).to_numpy(), index=assets, name="beta")
 
     if views:
         picks = pd.DataFrame(0.0, index=range(len(views)), columns=assets)
@@ -178,31 +173,37 @@ def black_litterman_portfolio(
 
 
 async def run(
-    tickers: list[Ticker],
+    market_weights: dict[str, float],
     start: datetime,
     end: datetime,
     views: list[View],
     tau: float = 0.05,
     risk_free_rate: float = 0.0,
 ) -> BlackLittermanResult:
-    symbols = [t.symbol for t in tickers]
-    bars = await get_bars([*tickers, Ticker(symbol=MARKET_PROXY)], "daily", start, end)
+    tickers = [Ticker(symbol=s) for s in market_weights]
+    bars = await get_bars(tickers, "daily", start, end)
     closes = closes_frame(bars)
-    if MARKET_PROXY not in closes.columns:
-        raise ValueError(f"No daily bars returned for market proxy {MARKET_PROXY}.")
 
-    excluded_price = [s for s in symbols if s not in closes.columns]
-    keep = [s for s in symbols if s not in excluded_price]
+    no_bars = [s for s in market_weights if s not in closes.columns]
+    gappy = incomplete_symbols(closes)
+    excluded_price = sorted(no_bars + gappy)
+    keep = [s for s in market_weights if s not in excluded_price]
+
     if excluded_price:
         logger.info(
-            "Excluded %s tickers with no daily bars: %s",
+            "Excluded %s tickers with missing/incomplete daily bars: %s",
             len(excluded_price),
             ", ".join(excluded_price),
         )
-    require_complete_closes(closes[[*keep, MARKET_PROXY]])
+    if not keep:
+        raise ValueError("No tickers remain after exclusion; cannot run Black-Litterman.")
+
+    weights = pd.Series(market_weights).loc[keep]
+    weights = weights / weights.sum()
+
     return black_litterman_portfolio(
         closes[keep],
-        closes[MARKET_PROXY],
+        weights,
         views,
         excluded_price=excluded_price,
         tau=tau,
@@ -218,7 +219,7 @@ def report(result: BlackLittermanResult) -> None:
             "posterior_return": result.posterior,
             "bl_weight": result.weights,
         }
-    )
+    ).sort_values("bl_weight", ascending=False)
     print(
         table.to_string(
             formatters={
@@ -230,15 +231,13 @@ def report(result: BlackLittermanResult) -> None:
         )
     )
     if result.excluded_price:
-        print(f"excluded (no daily bars): {', '.join(result.excluded_price)}")
+        print(f"excluded (missing/incomplete daily bars): {', '.join(result.excluded_price)}")
     print(f"risk aversion (delta): {result.risk_aversion:.3f}")
     print(
         f"BL max-Sharpe (model-implied): E[r] {result.expected_return:.2%}, "
         f"vol {result.volatility:.2%}, Sharpe {result.sharpe:.2f}"
     )
 
-
-TICKERS = ["AAPL", "HD", "BBIO", "REGN", "NVDA", "SNDK", "AMZN", "WMT", "JPM"]
 
 # Placeholder confidences. They are subjective inputs and should be set deliberately.
 VIEWS = [
@@ -247,17 +246,42 @@ VIEWS = [
     View({"AAPL": 1.0, "HD": -1.0}, expected=0.10, confidence=0.5),
 ]
 
-# SNDK began trading as a standalone listing on 2025-02-25, so a shared window starts
-# after that. Starting earlier fails with an incomplete-closes error.
 START = datetime(2025, 3, 3)
 TAU = 0.05
 RISK_FREE_RATE = 0.0
 
 
+async def _load_spy_weights() -> dict[str, float]:
+    """Load the latest SPY weight snapshot from the MarketWeight table."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.database import AlphaDatabase
+    from app.database.market import market_proxy, market_weight
+
+    async with AsyncSession(AlphaDatabase) as session:
+        proxy_id = await session.execute(
+            select(market_proxy.c.Id).where(market_proxy.c.ProxyName == "SPY")
+        )
+        proxy_id = proxy_id.scalar()
+        if proxy_id is None:
+            raise RuntimeError("No SPY proxy in the database; hit GET /api/weights/spy first.")
+        rows = await session.execute(
+            select(market_weight.c.Ticker, market_weight.c.Weight).where(
+                market_weight.c.ProxyId == proxy_id
+            )
+        )
+        weights = dict(rows.all())
+        if not weights:
+            raise RuntimeError("No SPY weight snapshot; hit GET /api/weights/spy first.")
+        return weights
+
+
 async def main() -> None:
     end = datetime.combine(date.today(), datetime.min.time())
+    market_weights = await _load_spy_weights()
     result = await run(
-        [Ticker(symbol=s) for s in TICKERS],
+        market_weights,
         START,
         end,
         VIEWS,

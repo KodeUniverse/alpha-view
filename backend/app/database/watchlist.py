@@ -2,13 +2,12 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Integer,
-    MetaData,
     Table,
     Text,
     UniqueConstraint,
 )
 
-metadata = MetaData()
+from app.database.base import metadata
 
 watch_list = Table(
     "WatchList",

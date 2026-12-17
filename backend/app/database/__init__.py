@@ -1,6 +1,8 @@
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.database.watchlist import metadata
+from app.database import market  # noqa: F401  (registers MarketProxy/MarketWeight)
+from app.database import watchlist  # noqa: F401  (registers WatchList/WatchListItem)
+from app.database.base import metadata
 
 AlphaDatabase = create_async_engine(
     "sqlite+aiosqlite:///alphaview.db"
