@@ -48,3 +48,13 @@ export const INDICATOR_COLOR_TOKENS = {
   bollingerMid: "--color-indicator-bollinger-mid",
   bollingerBand: "--color-indicator-bollinger-band",
 } as const;
+
+/** Lines compared on one chart. Assign by entity, not by position among those selected. */
+export const SERIES_COLOR_TOKENS = [
+  "--color-series-1",
+  "--color-series-2",
+  "--color-series-3",
+  "--color-series-4",
+  "--color-series-5",
+  "--color-series-6",
+] as const;

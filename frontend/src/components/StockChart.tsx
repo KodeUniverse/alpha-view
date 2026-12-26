@@ -180,7 +180,7 @@ interface ChartOptionFlags {
  *
  * `override` is spread last on purpose to override existing configs.
  * */
-function buildChartOptions(flags: ChartOptionFlags): DeepPartial<ChartOptions> {
+export function buildChartOptions(flags: ChartOptionFlags): DeepPartial<ChartOptions> {
   const grid = getComputedColor(THEME_COLOR_TOKENS.grid);
 
   return {

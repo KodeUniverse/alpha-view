@@ -37,6 +37,15 @@
   --color-feed-live: #26a69a;
   --color-feed-down: #ef5350;
 
+  /* Comparison lines, in order. The order is what keeps neighbours apart for colorblind
+     readers, so re-check it if you change or reorder these. */
+  --color-series-1: #338ced;
+  --color-series-2: #e76624;
+  --color-series-3: #00a888;
+  --color-series-4: #d28e05;
+  --color-series-5: #e24d8b;
+  --color-series-6: #0aac23;
+
   /* Fonts */
   --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-size-sm: 0.875rem;
@@ -75,6 +84,14 @@
 
   --color-feed-live: #26a69a;
   --color-feed-down: #ef5350;
+
+  /* Comparison lines -- see the note on the dark values above. */
+  --color-series-1: #257de0;
+  --color-series-2: #f47230;
+  --color-series-3: #00b894;
+  --color-series-4: #f2a600;
+  --color-series-5: #ee7fac;
+  --color-series-6: #008a17;
 }
 
 /* Mantine theme overrides */
